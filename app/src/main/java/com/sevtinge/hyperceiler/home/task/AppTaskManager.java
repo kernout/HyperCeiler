@@ -1,10 +1,6 @@
 package com.sevtinge.hyperceiler.home.task;
 
-import static com.sevtinge.hyperceiler.utils.NoticeProcessor.isNeedShowTosDialog;
-
 import android.content.Context;
-import android.os.Handler;
-import android.os.Looper;
 
 import com.sevtinge.hyperceiler.common.utils.PrefsBridge;
 import com.sevtinge.hyperceiler.common.utils.shell.ShellInit;
@@ -15,7 +11,6 @@ import com.sevtinge.hyperceiler.ui.HomePageActivity;
 import com.sevtinge.hyperceiler.utils.LSPosedScopeHelper;
 import com.sevtinge.hyperceiler.utils.LanguageHelper;
 import com.sevtinge.hyperceiler.utils.LogServiceUtils;
-import com.sevtinge.hyperceiler.utils.NoticeProcessor;
 import com.sevtinge.hyperceiler.utils.ScopeManager;
 
 import java.util.List;
@@ -91,29 +86,6 @@ public class AppTaskManager {
     public static void setupDeferredActivityTasks(HomePageActivity activity, Context context) {
         TaskRunner runner = TaskRunner.getInstance();
         Context appContext = context.getApplicationContext();
-
-        runner.addTask(new Task("NoticeCheck", true) {
-            @Override
-            public void execute() {
-                NoticeProcessor.NoticeResult result = NoticeProcessor.process(appContext);
-                if (result != null) {
-                    if (isNeedShowTosDialog(result)) {
-                        new Handler(Looper.getMainLooper()).post(() -> {
-                            if (!activity.isFinishing() && !activity.isDestroyed()) {
-                                NoticeProcessor.showTosDialog(activity, result);
-                            }
-                        });
-                    }
-                    if (result.id() != -100) {
-                        new Handler(Looper.getMainLooper()).post(() -> {
-                            if (!activity.isFinishing() && !activity.isDestroyed()) {
-                                NoticeProcessor.showNoticeDialog(activity, result);
-                            }
-                        });
-                    }
-                }
-            }
-        });
 
         runner.addTask(new Task("BusinessLogic", true, "BaseEnv", "attachBaseContext") {
             @Override

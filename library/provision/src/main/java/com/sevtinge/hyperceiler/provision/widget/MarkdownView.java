@@ -6,8 +6,6 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Typeface;
-import android.net.ConnectivityManager;
-import android.net.NetworkInfo;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -28,17 +26,8 @@ import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -84,83 +73,16 @@ public class MarkdownView extends TextView {
     }
 
     /**
-     * 加载在线 MD 文件
+     * 离线回退显示（已移除联网请求）
      */
     public void loadMarkdownFromUrl(final String urlString) {
         currentUrl = urlString;
-
-        ConnectivityManager cm = (ConnectivityManager) getContext().getSystemService(Context.CONNECTIVITY_SERVICE);
-        NetworkInfo activeNetwork = cm.getActiveNetworkInfo();
-        boolean isConnected = activeNetwork != null && activeNetwork.isConnected();
-
-        if (!isConnected) {
-            String fallbackTemplate = getContext().getString(com.sevtinge.hyperceiler.provision.R.string.provision_get_md_failed);
-            String fallbackContent = fallbackTemplate.replace("%URL%", currentUrl);
-            mainHandler.post(() -> {
-                render(fallbackContent);
-                if (loadListener != null) loadListener.onResult(true);
-            });
-            return;
-        }
-
-        ExecutorService executor = Executors.newSingleThreadExecutor();
-
-        Future<?> future = executor.submit(() -> {
-            boolean success = false;
-            try {
-                URL url = new URL(currentUrl);
-                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                conn.setConnectTimeout(5000);
-                conn.setReadTimeout(5000);
-
-                if (conn.getResponseCode() == 200) {
-                    BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
-                    StringBuilder sb = new StringBuilder();
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        sb.append(line).append("\n");
-                    }
-                    reader.close();
-                    conn.disconnect();
-
-                    final String rawContent = sb.toString();
-                    mainHandler.post(() -> {
-                        render(rawContent);
-                        if (loadListener != null) loadListener.onResult(true);
-                    });
-                    success = true;
-                }
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
-
-            if (!success) {
-                mainHandler.post(() -> {
-                    String fallbackTemplate = getContext().getString(com.sevtinge.hyperceiler.provision.R.string.provision_get_md_failed);
-                    String fallbackContent = fallbackTemplate.replace("%URL%", currentUrl);
-                    render(fallbackContent);
-                    if (loadListener != null) loadListener.onResult(true);
-                });
-            }
+        String fallbackTemplate = getContext().getString(com.sevtinge.hyperceiler.provision.R.string.provision_get_md_failed);
+        String fallbackContent = fallbackTemplate.replace("%URL%", currentUrl != null ? currentUrl : "");
+        mainHandler.post(() -> {
+            render(fallbackContent);
+            if (loadListener != null) loadListener.onResult(true);
         });
-
-        executor.shutdown();
-
-        new Thread(() -> {
-            try {
-                future.get(10, TimeUnit.SECONDS);
-            } catch (TimeoutException e) {
-                future.cancel(true);
-                mainHandler.post(() -> {
-                    String fallbackTemplate = getContext().getString(com.sevtinge.hyperceiler.provision.R.string.provision_get_md_failed);
-                    String fallbackContent = fallbackTemplate.replace("%URL%", currentUrl);
-                    render(fallbackContent);
-                    if (loadListener != null) loadListener.onResult(true);
-                });
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
-        }).start();
     }
 
     public void render(String rawText) {

@@ -21,9 +21,6 @@ package com.sevtinge.hyperceiler.utils;
 
 import static android.os.Process.killProcess;
 import static android.os.Process.myPid;
-import static com.sevtinge.hyperceiler.libhook.utils.api.DeviceHelper.System.getAndroidVersion;
-import static com.sevtinge.hyperceiler.libhook.utils.api.DeviceHelper.System.getHyperOSVersion;
-import static com.sevtinge.hyperceiler.libhook.utils.api.DeviceHelper.System.getSmallVersion;
 import static com.sevtinge.hyperceiler.libhook.utils.api.DisplayUtils.dp2px;
 
 import android.annotation.SuppressLint;
@@ -38,290 +35,30 @@ import android.text.TextPaint;
 import android.text.method.LinkMovementMethod;
 import android.text.style.ClickableSpan;
 import android.text.style.ForegroundColorSpan;
-import android.util.Log;
 import android.view.View;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.core.content.ContextCompat;
 
-import com.sevtinge.hyperceiler.BuildConfig;
 import com.sevtinge.hyperceiler.R;
-import com.sevtinge.hyperceiler.common.log.AndroidLog;
 import com.sevtinge.hyperceiler.common.utils.PrefsBridge;
-import com.sevtinge.hyperceiler.expansion.utils.SignUtils;
-import com.sevtinge.hyperceiler.utils.LanguageHelper;
 
-import org.json.JSONArray;
-import org.json.JSONObject;
-
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.util.ArrayList;
 import java.util.List;
 
 import fan.appcompat.app.AlertDialog;
 
 public class NoticeProcessor {
-    private static final String NOTICE_URL = "https://api-hyperceiler.sevtinge.com/app.json";
 
     /**
-     * Main entry point, used to check whether the display conditions are met and to package the display results
+     * Networking removed: always return null without performing any remote notice request.
      */
-    public static NoticeResult process(android.content.Context context) {
-        try {
-            String json = request(NOTICE_URL);
-            AndroidLog.i("NoticeProcessor", "Got notice.");
-            if (json == null || json.isEmpty()) return new NoticeResult(
-                null,
-                null,
-                -100,
-                -100,
-                -100,
-                -100
-            );
-
-            Notice notice = parseNotice(new JSONObject(json));
-
-            // Display conditions
-            if (!checkNoticeValid(notice, context)) {
-                return new NoticeResult(
-                    null,
-                    null,
-                    -100,
-                    -100,
-                    notice.protocolVersion,
-                    notice.privacyVersion
-                );
-            }
-
-            AndroidLog.i("NoticeProcessor", "Notice is valid. Show notice.");
-
-            // Package result
-            return new NoticeResult(
-                notice.title,
-                notice.content,
-                notice.confirmDelaySeconds,
-                notice.id,
-                notice.protocolVersion,
-                notice.privacyVersion
-            );
-
-        } catch (Throwable t) {
-            AndroidLog.e("NoticeProcessor", "Failed when request notice: " + Log.getStackTraceString(t));
-            return null;
-        }
+    public static NoticeResult process(Context context) {
+        return null;
     }
 
-
-    /**
-     * Network request
-     */
-    private static String request(String urlStr) throws Exception {
-        HttpURLConnection conn =
-            (HttpURLConnection) new URL(urlStr).openConnection();
-        conn.setRequestProperty("User-Agent", buildUserAgent());
-        conn.setConnectTimeout(5000);
-        conn.setReadTimeout(5000);
-
-        BufferedReader reader =
-            new BufferedReader(new InputStreamReader(conn.getInputStream()));
-        StringBuilder sb = new StringBuilder();
-        String line;
-        while ((line = reader.readLine()) != null) {
-            sb.append(line);
-        }
-        reader.close();
-        return sb.toString();
-    }
-
-    private static String buildUserAgent() {
-        return "HyperCeiler/"
-            + BuildConfig.VERSION_NAME
-            + " ("
-            + "AndroidSDK "
-            + getAndroidVersion()
-            + "; HyperOS "
-            + getHyperOSVersion() + ", " + getSmallVersion()
-            + "; "
-            + BuildConfig.BUILD_TYPE
-            + "; "
-            + BuildConfig.GIT_HASH
-            + ")";
-    }
-
-    /**
-     * JSON2Notice
-     */
-    private static Notice parseNotice(JSONObject obj) {
-        Notice n = new Notice();
-
-        n.id = obj.optInt("id");
-        n.alwaysShow = obj.optBoolean("alwaysShow");
-        n.title = obj.optString("title");
-        n.content = obj.optString("content");
-        n.confirmDelaySeconds = obj.optInt("confirmDelaySeconds", 0);
-        n.startTime = obj.optLong("startTime");
-        n.endTime = obj.optLong("endTime");
-        n.versionMin = obj.optInt("versionMin", -1);
-        n.versionMax = obj.optInt("versionMax", -1);
-        n.signCheckPassNeed = obj.optBoolean("signCheckPassNeed", false);
-
-        n.buildType = toStringList(obj.optJSONArray("buildType"));
-        n.androidVersion = toIntList(obj.optJSONArray("androidVersion"));
-        n.miuiBigVersion = toFloatList(obj.optJSONArray("miuiBigVersion"));
-        n.miuiSmallVersion = toFloatList(obj.optJSONArray("miuiSmallVersion"));
-        n.lang = toStringList(obj.optJSONArray("lang"));
-
-        n.protocolVersion = obj.optInt("protocolVersion", -1);
-        n.privacyVersion = obj.optInt("privacyVersion", -1);
-
-        AndroidLog.i("NoticeProcessor", "NoticeId = " + n.id);
-
-        return n;
-    }
-
-
-    /**
-     * Check new notice valid
-     */
-    private static boolean checkNoticeValid(Notice n, Context context) {
-        long now = System.currentTimeMillis() / 1000;
-        if (!n.alwaysShow && n.id == PrefsBridge.getInt("prefs_key_notice_id", 0)) return false;
-
-        // Time window
-        if (n.startTime > 0 && now < n.startTime && n.startTime != -1L) return false;
-        if (n.endTime > 0 && now > n.endTime && n.endTime != -1L) return false;
-
-        // App version
-        int versionCode = BuildConfig.VERSION_CODE;
-        if (n.versionMin >= 0 && versionCode < n.versionMin) return false;
-        if (n.versionMax >= 0 && versionCode > n.versionMax) return false;
-
-        // Build Type
-        if (!matchStringListAllowAll(n.buildType, BuildConfig.BUILD_TYPE)) {
-            return false;
-        }
-
-        // Android Version
-        if (!matchIntListAllowAll(n.androidVersion, getAndroidVersion())) {
-            return false;
-        }
-
-        // HyperOS big version
-        if (!matchFloatListAllowAll(n.miuiBigVersion, getHyperOSVersion())) {
-            return false;
-        }
-
-        // HyperOS small version
-        if (!matchFloatListAllowAll(n.miuiSmallVersion, getSmallVersion())) {
-            return false;
-        }
-
-        // HyperCeiler language
-        String lang = LanguageHelper.getCurrentLocale(context).toLanguageTag();
-        if (!matchStringListAllowAll(n.lang, lang)) {
-            return false;
-        }
-
-        // Is need sign check
-        return !n.signCheckPassNeed || SignUtils.isSignCheckPass(context);
-    }
-
-    public static boolean isNeedShowTosDialog(NoticeProcessor.NoticeResult result){
-        if (result == null) return false;
-        if (result.protocolVersion == -1 || result.privacyVersion == -1) return false;
-        if (PrefsBridge.getInt("prefs_key_protocol_version", -1) >= result.protocolVersion && PrefsBridge.getInt("prefs_key_privacy_version", -1) >= result.privacyVersion) return false;
-        return true;
-    }
-
-    private static boolean matchStringList(List<String> list, String value) {
-        if (list == null || list.isEmpty()) return true;
-        for (String v : list) {
-            if (value.equalsIgnoreCase(v)) {
-                return true;
-            }
-        }
+    public static boolean isNeedShowTosDialog(NoticeProcessor.NoticeResult result) {
         return false;
-    }
-
-    private static boolean matchStringListAllowAll(List<String> list, String value) {
-        if (list == null || list.isEmpty()) return true;
-        for (String v : list) {
-            if ("all".equalsIgnoreCase(v) || value.equalsIgnoreCase(v)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean matchIntList(List<Integer> list, int value) {
-        if (list == null || list.isEmpty()) return true;
-        for (Integer v : list) {
-            if (v != null && v == value) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean matchIntListAllowAll(List<Integer> list, int value) {
-        if (list == null || list.isEmpty()) return true;
-        for (Integer v : list) {
-            if (v != null && (v == value || v == -1)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean matchFloatList(List<Float> list, float value) {
-        if (list == null || list.isEmpty()) return true;
-        for (Float v : list) {
-            if (v != null && (Float.compare(v, value) == 0)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean matchFloatListAllowAll(List<Float> list, float value) {
-        if (list == null || list.isEmpty()) return true;
-        for (Float v : list) {
-            if (v != null && (Float.compare(v, value) == 0 || Float.compare(v, -1f) == 0)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static List<String> toStringList(JSONArray arr) {
-        if (arr == null || arr.length() == 0) return null;
-        List<String> list = new ArrayList<>();
-        for (int i = 0; i < arr.length(); i++) {
-            list.add(arr.optString(i));
-        }
-        return list;
-    }
-
-    private static List<Integer> toIntList(JSONArray arr) {
-        if (arr == null || arr.length() == 0) return null;
-        List<Integer> list = new ArrayList<>();
-        for (int i = 0; i < arr.length(); i++) {
-            list.add(arr.optInt(i));
-        }
-        return list;
-    }
-
-    private static List<Float> toFloatList(JSONArray arr) {
-        if (arr == null || arr.length() == 0) return null;
-        List<Float> list = new ArrayList<>();
-        for (int i = 0; i < arr.length(); i++) {
-            list.add((float) arr.optDouble(i));
-        }
-        return list;
     }
 
 
