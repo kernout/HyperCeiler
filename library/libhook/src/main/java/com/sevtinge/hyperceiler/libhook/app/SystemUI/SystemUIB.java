@@ -25,7 +25,6 @@ import com.hchen.database.HookBase;
 import com.sevtinge.hyperceiler.common.utils.PrefsBridge;
 import com.sevtinge.hyperceiler.libhook.appbase.systemui.StatusBarActionBootstrap;
 import com.sevtinge.hyperceiler.libhook.base.BaseLoad;
-import com.sevtinge.hyperceiler.libhook.rules.systemframework.volume.VolumeMediaSteps;
 import com.sevtinge.hyperceiler.libhook.rules.systemsettings.AllowManageAllNotifications;
 import com.sevtinge.hyperceiler.libhook.rules.systemsettings.MoreNotificationSettings;
 import com.sevtinge.hyperceiler.libhook.rules.systemui.controlcenter.AutoDismissExpandedPopupsHook;
@@ -73,6 +72,7 @@ import com.sevtinge.hyperceiler.libhook.rules.systemui.other.BrightnessPct;
 import com.sevtinge.hyperceiler.libhook.rules.systemui.other.DisableBottomBar;
 import com.sevtinge.hyperceiler.libhook.rules.systemui.other.DisableInfinitymodeGesture;
 import com.sevtinge.hyperceiler.libhook.rules.systemui.other.DisableMiuiMultiWinSwitch;
+import com.sevtinge.hyperceiler.libhook.rules.systemui.other.ForceFreeformResize;
 import com.sevtinge.hyperceiler.libhook.rules.systemui.other.GuidedAccessDialogBlock;
 import com.sevtinge.hyperceiler.libhook.rules.systemui.other.MonetThemeOverlay;
 import com.sevtinge.hyperceiler.libhook.rules.systemui.other.NotificationFreeform;
@@ -187,7 +187,7 @@ public class SystemUIB extends BaseLoad {
         if (PrefsBridge.getBoolean("system_ui_statusbar_network_speed_all_status_enable")) {
             initHook(NewNetworkSpeed.INSTANCE, true);
             initHook(NewNetworkSpeedStyle.INSTANCE, true);
-            initHook(new NetworkSpeedSpacing(), PrefsBridge.getInt("system_ui_statusbar_network_speed_update_spacings", 40) != 40);
+            initHook(new NetworkSpeedSpacing(), true);
             initHook(new NetworkSpeedSec(), PrefsBridge.getBoolean("system_ui_statusbar_network_speed_sec_unit"));
         }
 
@@ -278,7 +278,6 @@ public class SystemUIB extends BaseLoad {
         initHook(UnlockClipboard.INSTANCE, PrefsBridge.getBoolean("system_ui_unlock_clipboard"));
         initHook(new UiLockApp(), PrefsBridge.getBoolean("system_framework_guided_access") && PrefsBridge.getBoolean("system_framework_guided_access_status"));
 
-        initHook(new VolumeMediaSteps(), PrefsBridge.getBoolean("system_framework_volume_media_steps_enable"));
         if (PrefsBridge.getBoolean("misound_bluetooth")) {
             initHook(new AutoSEffSwitchForSystemUi());
         }
@@ -320,5 +319,7 @@ public class SystemUIB extends BaseLoad {
     private void isPadLoaded() {
         // Other
         initHook(DisableInfinitymodeGesture.INSTANCE, PrefsBridge.getBoolean("system_ui_disable_infinitymode_gesture"));
+        // 强制所有应用支持无极缩放 2.0
+        initHook(new ForceFreeformResize(), PrefsBridge.getBoolean("system_ui_force_freeform_resize"));
     }
 }

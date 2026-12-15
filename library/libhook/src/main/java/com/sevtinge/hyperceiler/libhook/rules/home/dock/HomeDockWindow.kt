@@ -170,7 +170,7 @@ class HomeDockWindow : BaseHook() {
     private data class Settings(
         val enabled: Boolean, val mode: Int, val color: Int, val height: Int,
         val margin: Int, val bottom: Int, val radius: Int, val nightMode: Int,
-        val revealStyle: DockUnlockReveal.Style
+        val revealStyle: DockUnlockReveal.Style, val opacity: Int
     ) {
         companion object {
             fun read() = Settings(
@@ -182,7 +182,8 @@ class HomeDockWindow : BaseHook() {
                 PrefsBridge.getInt("home_dock_bg_margin_bottom", 15),
                 PrefsBridge.getInt("home_dock_bg_radius", 30),
                 PrefsBridge.getStringAsInt("home_other_home_mode", 0),
-                DockUnlockReveal.Style.of(PrefsBridge.getString("home_dock_unlock_style", "daybreak"))
+                DockUnlockReveal.Style.of(PrefsBridge.getString("home_dock_unlock_style", "daybreak")),
+                PrefsBridge.getInt("home_dock_bg_opacity", 100).coerceIn(0, 100)
             )
         }
         val blur get() = mode == 1 || mode == DockGlassPreset.MODE
@@ -239,6 +240,7 @@ class HomeDockWindow : BaseHook() {
         var revealScaleX: Float = 1f, var revealScaleY: Float = 1f,
         var revealCropWidth: Float = 1f, var revealCropHeight: Float = 1f,
         var revealCornerProgress: Float = 1f,
+        var backgroundOpacity: Float = 1f,
         var revealAlpha: Float = 1f, var revealSlide: Float = 0f,
         /** When the current glass host died, so its replacement is rate limited. */
         var glassDroppedAt: Long = 0L) {
@@ -334,7 +336,7 @@ class HomeDockWindow : BaseHook() {
         },
         glassClient::record)
     private val nativeMotionReply = ThreadLocal<Int>()
-    private val recentsStatusBar = HomeRecentsStatusBarOS4(glassClient::record)
+    private val recentsStatusBar = HomeRecentsStatusBarOS4({ screenInteractive(fallback = false) }, glassClient::record)
     private val layoutEndpoint = HomeLayoutNativeEndpointOS4()
     private val layoutReply = ThreadLocal<HomeLayoutNativeEndpointOS4.Snapshot>()
     private val combinedReply = ThreadLocal<HomeLayoutNativeEndpointOS4.CombinedSnapshot>()
@@ -408,13 +410,13 @@ class HomeDockWindow : BaseHook() {
      * which keeps the worker running exactly as before instead of silently switching Dock
      * maintenance off.
      */
-    private fun screenInteractive(): Boolean = runCatching {
+    private fun screenInteractive(fallback: Boolean = true): Boolean = runCatching {
         val manager = powerManager ?: run {
             val context = service?.getObjectFieldAs<Context>("mContext")
             context?.getSystemService(PowerManager::class.java)?.also { powerManager = it }
         }
-        if (manager == null) true else manager.isInteractive
-    }.getOrDefault(true)
+        manager?.isInteractive ?: fallback
+    }.getOrDefault(fallback)
 
     /**
      * The panel can remain interactive for hours while another app covers the launcher. In that
@@ -429,6 +431,7 @@ class HomeDockWindow : BaseHook() {
     private fun launcherWindowVisible(): Boolean = runCatching {
         val wm = service ?: return@runCatching true
         synchronized(wm.getObjectFieldAs<Any>(WM_LOCK)) {
+            HomeDockBackendOS4.INSTANCE.window()?.let { return@runCatching it.callMethod("isVisible") == true }
             synchronized(layers) {
                 layers.isEmpty() || layers.keys.any { it.callMethod("isVisible") == true }
             }
@@ -458,6 +461,7 @@ class HomeDockWindow : BaseHook() {
         prefs?.registerOnSharedPreferenceChangeListener(listener)
         registerHotReloadCleanup {
             stopped = true
+            HomeDockBackendOS4.INSTANCE.uninstall(backendController)
             recentsStatusBar.close()
             prefs?.unregisterOnSharedPreferenceChangeListener(listener)
             synchronized(layers) { layers.keys.toList().forEach { removeLayer(it) } }
@@ -473,6 +477,7 @@ class HomeDockWindow : BaseHook() {
         WindowHooks(loadClass("com.android.server.wm.WindowState")).install()
         installRotationHook()
         installUnlockReveal()
+        HomeDockBackendOS4.INSTANCE.install(backendController)
         XposedLog.i(TAG, LOG_TAG, "WMS dock hook ready: enabled=${settings.enabled}, blur=${settings.blur}")
     }
 
@@ -547,7 +552,9 @@ class HomeDockWindow : BaseHook() {
             windowClass.getDeclaredMethod("removeImmediately").apply { isAccessible = true }
                 .createBeforeHook { param ->
                     recentsStatusBar.removed(param.thisObject)
-                    synchronized(layers) { removeLayer(param.thisObject) }
+                    synchronized(layers) {
+                        removeLayer(param.thisObject)
+                    }
                 }
             installNativeMotionTransaction()
             installWallpaper()
@@ -564,6 +571,16 @@ class HomeDockWindow : BaseHook() {
                         // endpoint can observe the same frame, including the newest hook.
                         if (stopped) return@createBeforeHook
                         val code = param.args[0] as Int
+                        if (code == HomeLayoutNativeEndpointOS4.OBSERVE_TRANSACTION_CODE) {
+                            val reply = param.args[2] as? Parcel ?: return@createBeforeHook
+                            try {
+                                layoutEndpoint.observe(param.args[1] as Parcel, reply, param.args[3] as Int)
+                            } catch (error: Exception) {
+                                reply.writeException(error)
+                            }
+                            param.result = true
+                            return@createBeforeHook
+                        }
                         if (code == HomeRecentsStatusBarOS4.TRANSACTION) {
                             val reply = param.args[2] as? Parcel ?: return@createBeforeHook
                             recentsStatusBar.receive(param.args[1] as Parcel, reply, param.args[3] as Int)
@@ -590,6 +607,13 @@ class HomeDockWindow : BaseHook() {
                             param.result = true
                             return@createBeforeHook
                         }
+                        if (code == com.sevtinge.hyperceiler.libhook.rules.home.gesture.HomeShakeWireOS4.TRANSACTION) {
+                            val reply = param.args[2] as? Parcel ?: return@createBeforeHook
+                            com.sevtinge.hyperceiler.libhook.rules.home.gesture.HomeQuickSwitchOS4.receiveShake(
+                                param.args[1] as Parcel, reply, param.args[3] as Int)
+                            param.result = true
+                            return@createBeforeHook
+                        }
                         if (code == com.sevtinge.hyperceiler.libhook.rules.home.gesture.HomeQuickSwitchOS4.TRANSACTION) {
                             val reply = param.args[2] as? Parcel ?: return@createBeforeHook
                             com.sevtinge.hyperceiler.libhook.rules.home.gesture.HomeQuickSwitchOS4.receive(
@@ -599,7 +623,10 @@ class HomeDockWindow : BaseHook() {
                         }
                         val layout = code == HomeLayoutNativeEndpointOS4.TRANSACTION_CODE
                         val hyos = code == HomeLayoutNativeEndpointOS4.HYOS_TRANSACTION_CODE
-                        val combined = code == HomeLayoutNativeEndpointOS4.COMBINED_TRANSACTION_CODE
+                        val combined = code == HomeLayoutNativeEndpointOS4.COMBINED_TRANSACTION_CODE ||
+                            code == HomeLayoutNativeEndpointOS4.COMBINED_BACK_TRANSACTION_CODE ||
+                            code == HomeLayoutNativeEndpointOS4.COMBINED_SHORTCUT_TRANSACTION_CODE ||
+                            code == HomeLayoutNativeEndpointOS4.COMBINED_SHORTCUT_ACTIONS_TRANSACTION_CODE
                         if (!layout && !hyos && !combined && !DockNativeMotionEndpoint.handles(code)) return@createBeforeHook
                         val data = param.args[1] as Parcel
                         val position = data.dataPosition()
@@ -630,7 +657,11 @@ class HomeDockWindow : BaseHook() {
                     val code = param.args[0] as Int
                     val layout = code == HomeLayoutNativeEndpointOS4.TRANSACTION_CODE
                     val hyos = code == HomeLayoutNativeEndpointOS4.HYOS_TRANSACTION_CODE
-                    val combined = code == HomeLayoutNativeEndpointOS4.COMBINED_TRANSACTION_CODE
+                    val combinedBack = code == HomeLayoutNativeEndpointOS4.COMBINED_BACK_TRANSACTION_CODE
+                    val combinedShortcut = code == HomeLayoutNativeEndpointOS4.COMBINED_SHORTCUT_TRANSACTION_CODE
+                    val combinedShortcutActions = code == HomeLayoutNativeEndpointOS4.COMBINED_SHORTCUT_ACTIONS_TRANSACTION_CODE
+                    val combined = combinedBack || combinedShortcut || combinedShortcutActions ||
+                        code == HomeLayoutNativeEndpointOS4.COMBINED_TRANSACTION_CODE
                     val state = code == DockNativeMotionEndpoint.STATE_TRANSACTION_CODE
                     if (stopped
                         || (!layout && !hyos && !combined && !state && !DockNativeMotionEndpoint.handles(code))) {
@@ -641,7 +672,7 @@ class HomeDockWindow : BaseHook() {
                     if (combined) {
                         val result = combinedReply.get()
                         combinedReply.remove()
-                        HomeLayoutNativeEndpointOS4.writeCombinedReply(reply, result)
+                        HomeLayoutNativeEndpointOS4.writeCombinedReply(reply, result, combinedBack, combinedShortcut, combinedShortcutActions)
                     } else if (hyos) {
                         val flags = hyosReply.get() ?: -1
                         hyosReply.remove()
@@ -659,65 +690,8 @@ class HomeDockWindow : BaseHook() {
                     } else if (layout) {
                         val result = layoutReply.get()
                         layoutReply.remove()
-                        reply.writeInt(result?.acknowledgment() ?: HomeLayoutNativeEndpointOS4.ACK)
-                        reply.writeInt(result?.gridEnabled() ?: 0)
-                        reply.writeInt(result?.cellX() ?: 0)
-                        reply.writeInt(result?.cellY() ?: 0)
-                        val knobEnabled = result?.knobEnabled() ?: IntArray(0)
-                        val knobDeltas = result?.knobDeltaDp() ?: IntArray(0)
-                        reply.writeInt(knobEnabled.size)
-                        for (index in knobEnabled.indices) {
-                            reply.writeInt(knobEnabled[index])
-                            reply.writeInt(if (index < knobDeltas.size) knobDeltas[index] else 0)
-                        }
-                        // The code-patch features ride along as a fixed run of values; the native
-                        // side refuses the whole snapshot when any of them is out of range.
-                        val tweaks = result?.tweaks() ?: IntArray(0)
-                        for (index in 0 until HomeLayoutNativeEndpointOS4.TWEAK_COUNT) {
-                            reply.writeInt(if (index < tweaks.size) tweaks[index] else 0)
-                        }
-                        val title = result?.title() ?: intArrayOf(12, 12, -1, 0)
-                        for (index in 0 until HomeLayoutNativeEndpointOS4.TITLE_COUNT) {
-                            reply.writeInt(title[index])
-                        }
-                        // UTF-16 units are explicit bounded integers; no native string allocator/GC.
-                        reply.writeInt(0x48435431)
-                        val labels = result?.customTitles() ?: emptyArray<Array<String>>()
-                        reply.writeInt(labels.size)
-                        for (pair in labels) for (text in pair) {
-                            reply.writeInt(text.length)
-                            for (unit in text) reply.writeInt(unit.code)
-                        }
-                        // Optional trailing extension; older native clients ignore it.
-                        reply.writeInt(0x48435731)
-                        reply.writeInt(if (result?.widgetAllowMove() == true) 1 else 0)
-                        reply.writeInt(HomeLayoutNativeEndpointOS4.FOLDER_MAGIC)
-                        val folder = result?.folder() ?: IntArray(HomeLayoutNativeEndpointOS4.FOLDER_COUNT)
-                        for (value in folder) reply.writeInt(value)
-                        reply.writeInt(HomeLayoutNativeEndpointOS4.BACK_GESTURE_MAGIC)
-                        val backGesture = result?.backGesture() ?: intArrayOf(60, 100)
-                        for (value in backGesture) reply.writeInt(value)
-                        reply.writeInt(HomeLayoutNativeEndpointOS4.FOLDER_AUTO_CLOSE_MAGIC)
-                        reply.writeInt(if (result?.folderAutoClose() == true) 1 else 0)
-                        reply.writeInt(0x48434731)
-                        for (value in HomeLayoutNativeEndpointOS4.gestureConfig()) reply.writeInt(value)
-                        reply.writeInt(HomeLayoutNativeEndpointOS4.OBJECT_SCALE_MAGIC)
-                        for (value in result?.objectScales() ?: intArrayOf(0, 100, 0, 100, 0, 100))
-                            reply.writeInt(value)
-                        reply.writeInt(HomeLayoutNativeEndpointOS4.ENDPOINT_DIAGNOSTICS_MAGIC)
-                        reply.writeInt(HomeLayoutNativeEndpointOS4.ENDPOINT_DIAGNOSTICS_SCHEMA)
-                        reply.writeInt(HomeLayoutNativeEndpointOS4.ENDPOINT_REVISION)
-                        reply.writeInt(HomeLayoutNativeEndpointOS4.ENDPOINT_CAPABILITIES)
-                        reply.writeInt(android.os.Process.myPid())
-                        reply.writeInt(HomeLayoutNativeEndpointOS4.DOCK_TITLE_MAGIC)
-                        reply.writeInt(if (result?.dockShowTitle() == true) 1 else 0)
-                        HomeLayoutNativeEndpointOS4.writeRecent(reply,
-                            result?.recent() ?: HomeLayoutNativeEndpointOS4.recentDefaults())
-                        HomeLayoutNativeEndpointOS4.writeDrawer(reply, result?.drawerHideSearch() ?: false)
-                        HomeLayoutNativeEndpointOS4.writePolicies(reply, result?.policies() ?: 0L)
-                        HomeLayoutNativeEndpointOS4.writeDockHorizontal(reply, result?.dockHorizontalDelta() ?: 0)
-                        HomeLayoutNativeEndpointOS4.writeInfiniteScroll(reply, result?.infiniteScroll() ?: false)
-                        HomeLayoutNativeEndpointOS4.writeRecentHeader(reply, result?.recent() ?: HomeLayoutNativeEndpointOS4.recentDefaults())
+                        HomeLayoutWire.write(reply, result,
+                            HomeLayoutNativeEndpointOS4.gestureConfig(), android.os.Process.myPid())
                     } else {
                         val acknowledgment = nativeMotionReply.get() ?: DockNativeMotionEndpoint.ACK
                         nativeMotionReply.remove()
@@ -736,6 +710,7 @@ class HomeDockWindow : BaseHook() {
             if (stopped) return
             val attrs = attrsField.get(window) as WindowManager.LayoutParams
             if (attrs.packageName != "com.miui.home") return
+            if (HomeDockBackendOS4.INSTANCE.suppressed()) return
             // Only launcher windows reach this point, so this is the cheapest place to pick up a
             // changed parameter. It is what makes an edit survive a desktop restart: the restart
             // rebuilds the WindowState and traverses into here, but it never re-creates the hook.
@@ -987,6 +962,10 @@ class HomeDockWindow : BaseHook() {
         fun isDisplayRotated(): Boolean = rotation.isRotated()
 
         fun update(window: Any) {
+            // The admission controller owns retirement and its commit. A
+            // traversal that passed the earlier gate must not remove a layer
+            // ahead of that controller's acknowledged transaction.
+            if (HomeDockBackendOS4.INSTANCE.suppressed()) return
             // Already re-read by prepareWindow (every launcher traversal) and by the 1 Hz sweep,
             // so this is the live configuration rather than the value captured at hook init.
             // Nothing below caches it across traversals: changing a parameter and re-laying the
@@ -1314,6 +1293,8 @@ class HomeDockWindow : BaseHook() {
             val (config, bounds, dark, visible, glass) = appearance
             val glassSurface = appearance.surface
             val glassReady = appearance.ready
+            layer.backgroundOpacity = config.opacity / 100f
+            transaction.callMethod("setAlpha", layer.effect, layer.revealAlpha * layer.backgroundOpacity)
             transaction.callMethod(SET_LAYER, layer.effect, -1)
             transaction.callMethod(SET_CROP, layer.effect, bounds.width(), bounds.height())
             transaction.callMethod(SET_RADIUS, layer.effect, bounds.radius())
@@ -1429,15 +1410,60 @@ class HomeDockWindow : BaseHook() {
                 override fun onDisplayAdded(displayId: Int) = onDisplayChanged(displayId)
                 override fun onDisplayRemoved(displayId: Int) = Unit
                 override fun onDisplayChanged(displayId: Int) {
-                    if (displayId == Display.DEFAULT_DISPLAY && layerUpdate.refreshRotationGate()) {
-                        requestTraversal()
-                    }
+                    if (displayId != Display.DEFAULT_DISPLAY) return
+                    if (layerUpdate.refreshRotationGate()) requestTraversal()
                 }
             }, handler)
             glassClient.record("display listener registered")
         }.onFailure {
             glassClient.record("display listener unavailable=${it.javaClass.simpleName}")
         }
+    }
+
+    private val backendController = object : HomeDockBackendOS4.Legacy {
+        override fun retire(window: Any, committed: java.util.function.Consumer<Boolean>) {
+            val wm = window.getObjectFieldAs<Any>("mWmService")
+            val handler = wm.getObjectFieldAs<Handler>(WM_HANDLER)
+            if (!handler.post {
+                runCatching {
+                    synchronized(wm.getObjectFieldAs<Any>(WM_LOCK)) {
+                        synchronized(layers) {
+                            service = wm
+                            recentsStatusBar.bind(window, wm)
+                            cancelScheduledFrame()
+                            val retired = layers.values.toList()
+                            retired.forEach { it.glass?.let(glassClient::release) }
+                            if (retired.isEmpty()) {
+                                committed.accept(true)
+                            } else {
+                                SurfaceControl.Transaction().use { transaction ->
+                                    retired.forEach { layer ->
+                                        val tint = layer.tint as SurfaceControl
+                                        val effect = layer.effect as SurfaceControl
+                                        transaction.setVisibility(tint, false)
+                                        transaction.reparent(tint, null)
+                                        transaction.setVisibility(effect, false)
+                                        transaction.reparent(effect, null)
+                                    }
+                                    transaction.addTransactionCommittedListener({ it.run() }) { committed.accept(true) }
+                                    transaction.apply()
+                                }
+                                layers.clear()
+                                retired.forEach { layer ->
+                                    (layer.tint as SurfaceControl).release()
+                                    (layer.effect as SurfaceControl).release()
+                                }
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    glassClient.record("native admission retirement failed=${error.javaClass.simpleName}")
+                    committed.accept(false)
+                }
+            }) committed.accept(false)
+        }
+
+        override fun resume(window: Any) { requestTraversal() }
     }
 
     private fun removeLayer(window: Any) {
@@ -1748,7 +1774,7 @@ class HomeDockWindow : BaseHook() {
         val identity = DockUnlockReveal.ContainerPose.identity()
         val applied = applyRevealContainer(transaction, layer, identity, true)
         rememberContainer(layer, identity, applied)
-        transaction.callMethod("setAlpha", layer.effect, 1f)
+        transaction.callMethod("setAlpha", layer.effect, layer.backgroundOpacity)
         layer.revealAlpha = 1f
         layer.revealSlide = 0f
         layer.resetAutoAim()
@@ -1820,7 +1846,7 @@ class HomeDockWindow : BaseHook() {
         val pose = revealContainerPose(layer, now)
         val alpha = layer.reveal.alpha(now)
         val applied = applyRevealContainer(transaction, layer, pose, force)
-        transaction.callMethod("setAlpha", layer.effect, alpha)
+        transaction.callMethod("setAlpha", layer.effect, alpha * layer.backgroundOpacity)
         if (layer.baseY > 0 && layer.x.isFinite()) {
             val restY = layer.baseY + motionY + layer.reveal.risePx(layer.density, now)
             // Compensate about the resting origin, never the current lifted edge.
@@ -1978,7 +2004,7 @@ class HomeDockWindow : BaseHook() {
                             } else AppliedContainer(layer.revealScaleX, layer.revealScaleY)
                             frame.appliedScaleX = applied.scaleX
                             frame.appliedScaleY = applied.scaleY
-                            if (alpha != layer.revealAlpha) transaction.callMethod("setAlpha", layer.effect, alpha)
+                            if (alpha != layer.revealAlpha) transaction.callMethod("setAlpha", layer.effect, alpha * layer.backgroundOpacity)
                             // The position always carries the pivot compensation, which is zero
                             // once scale reaches 1. Compensate about the resting origin so a
                             // lift is not folded back into its own compensation.
@@ -2103,12 +2129,13 @@ class HomeDockWindow : BaseHook() {
      * second of delay.
      */
     private fun scheduleNativeBindSweep() {
+        if (HomeDockBackendOS4.INSTANCE.suppressed()) return
         val wm = service ?: return
         if (stopped || !nativeBindSweepScheduled.compareAndSet(false, true)) return
         val handler = wm.getObjectFieldAs<Handler>(WM_HANDLER)
         handler.postDelayed({
             nativeBindSweepScheduled.set(false)
-            if (stopped) return@postDelayed
+            if (stopped || HomeDockBackendOS4.INSTANCE.suppressed()) return@postDelayed
             var keepGoing = false
             runCatching {
                 // A covered launcher is as idle as a sleeping panel: neither the native identity
